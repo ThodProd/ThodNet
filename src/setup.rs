@@ -3,11 +3,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::state::AppState;
+use crate::state::{AppState, SetupProgress};
 
 pub const NPCAP_VERSION: &str = "1.90";
 pub const NPCAP_URL: &str = "https://npcap.com/dist/npcap-1.90.exe";
@@ -25,7 +25,57 @@ fn log(state: &Arc<Mutex<AppState>>, line: impl Into<String>) {
     }
 }
 
-fn download(url: &str, dest: &Path, state: &Arc<Mutex<AppState>>, label: &str) -> Result<(), String> {
+pub fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1_048_576.0;
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= MB {
+        format!("{:.1} МБ", b / MB)
+    } else if b >= KB {
+        format!("{:.0} КБ", b / KB)
+    } else {
+        format!("{bytes} Б")
+    }
+}
+
+fn set_progress(
+    state: &Arc<Mutex<AppState>>,
+    label: &str,
+    done: u64,
+    total: u64,
+    speed: u64,
+    eta: u64,
+) {
+    let percent = if total > 0 {
+        ((done.min(total)) * 100 / total).min(100) as u32
+    } else {
+        0
+    };
+    if let Ok(mut st) = state.lock() {
+        st.setup_progress = Some(SetupProgress {
+            label: label.to_string(),
+            done,
+            total,
+            percent,
+            speed,
+            eta,
+        });
+        st.setup_busy = if total > 0 {
+            format!("{label}: {percent}%")
+        } else {
+            format!("{label}: {}", human_size(done))
+        };
+    }
+}
+
+fn clear_progress(state: &Arc<Mutex<AppState>>) {
+    if let Ok(mut st) = state.lock() {
+        st.setup_progress = None;
+        st.setup_busy.clear();
+    }
+}
+
+fn download(url: &str, dest: &Path, state: &Arc<Mutex<AppState>>, label: &str) -> Result<u64, String> {
     let resp = ureq::get(url)
         .call()
         .map_err(|e| format!("{label}: {e}"))?;
@@ -39,7 +89,10 @@ fn download(url: &str, dest: &Path, state: &Arc<Mutex<AppState>>, label: &str) -
     let mut file = File::create(dest).map_err(|e| format!("{label}: {e}"))?;
     let mut buf = vec![0u8; 256 * 1024];
     let mut done: u64 = 0;
-    let mut last_report = 0u64;
+    let mut speed: u64 = 0;
+    let mut sample = Instant::now();
+    let mut sample_bytes: u64 = 0;
+    set_progress(state, label, 0, total, 0, 0);
     loop {
         let n = reader.read(&mut buf).map_err(|e| format!("{label}: {e}"))?;
         if n == 0 {
@@ -47,17 +100,21 @@ fn download(url: &str, dest: &Path, state: &Arc<Mutex<AppState>>, label: &str) -
         }
         file.write_all(&buf[..n]).map_err(|e| format!("{label}: {e}"))?;
         done += n as u64;
-        if done - last_report > 2 * 1024 * 1024 {
-            last_report = done;
-            let text = if total > 0 {
-                format!("{label}: {:.0}%", done as f64 * 100.0 / total as f64)
+        if sample.elapsed() >= Duration::from_millis(250) {
+            let secs = sample.elapsed().as_secs_f64().max(0.001);
+            speed = ((done - sample_bytes) as f64 / secs) as u64;
+            sample = Instant::now();
+            sample_bytes = done;
+            let eta = if total > done && speed > 0 {
+                (total - done) / speed
             } else {
-                format!("{label}: {:.1} МБ", done as f64 / 1_048_576.0)
+                0
             };
-            set_busy(state, text);
+            set_progress(state, label, done, total, speed, eta);
         }
     }
-    Ok(())
+    set_progress(state, label, done, total, speed, 0);
+    Ok(done)
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
@@ -81,31 +138,41 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 pub fn install_npcap(state: Arc<Mutex<AppState>>, cache_dir: PathBuf) {
     thread::spawn(move || {
         if crate::capture::npcap_installed() {
-            set_busy(&state, "");
+            clear_progress(&state);
             return;
         }
         let exe = cache_dir.join(format!("npcap-{NPCAP_VERSION}.exe"));
         if !exe.exists() {
             log(&state, format!("Скачивание Npcap {NPCAP_VERSION}"));
-            if let Err(e) = download(NPCAP_URL, &exe, &state, "Npcap") {
-                log(&state, format!("Ошибка: {e}"));
-                set_busy(&state, "error");
-                return;
+            match download(NPCAP_URL, &exe, &state, "Npcap") {
+                Ok(size) => log(
+                    &state,
+                    format!("Npcap загружен: {}", human_size(size)),
+                ),
+                Err(e) => {
+                    log(&state, format!("Ошибка: {e}"));
+                    clear_progress(&state);
+                    set_busy(&state, "error");
+                    return;
+                }
             }
         }
         match sha256_file(&exe) {
             Ok(h) if h.eq_ignore_ascii_case(NPCAP_SHA256) => log(&state, "SHA-256 совпадает"),
             Ok(h) => {
                 log(&state, format!("SHA-256 не совпадает: {h}"));
+                clear_progress(&state);
                 set_busy(&state, "error");
                 return;
             }
             Err(e) => {
                 log(&state, format!("Ошибка хеша: {e}"));
+                clear_progress(&state);
                 set_busy(&state, "error");
                 return;
             }
         }
+        clear_progress(&state);
         set_busy(&state, "ожидание UAC");
         if let Err(e) = run_elevated(&exe) {
             log(&state, format!("Запуск установщика: {e}"));
@@ -152,7 +219,7 @@ pub fn open_folder(dir: &Path) {
 pub fn download_geo(state: Arc<Mutex<AppState>>, data_dir: PathBuf, cache_dir: PathBuf) {
     thread::spawn(move || {
         if crate::geo::is_ready() {
-            set_busy(&state, "");
+            clear_progress(&state);
             return;
         }
         let cache = cache_dir;
@@ -173,8 +240,14 @@ pub fn download_geo(state: Arc<Mutex<AppState>>, data_dir: PathBuf, cache_dir: P
                 if out.exists() {
                     continue;
                 }
-                if download(&url, &gz, &state, &format!("DB-IP {kind}")).is_err() {
-                    continue;
+                let label = format!("DB-IP {kind} {y}-{m:02}");
+                log(&state, format!("Загрузка {label}"));
+                match download(&url, &gz, &state, &label) {
+                    Ok(size) => log(&state, format!("{label}: получено {}", human_size(size))),
+                    Err(e) => {
+                        log(&state, format!("{label}: {e}"));
+                        continue;
+                    }
                 }
                 match gunzip(&gz, &out) {
                     Ok(_) => log(&state, format!("{kind}: база установлена")),
@@ -198,7 +271,10 @@ pub fn download_geo(state: Arc<Mutex<AppState>>, data_dir: PathBuf, cache_dir: P
                 "Не удалось установить базу геолокации".to_string()
             },
         );
-        set_busy(&state, if ok { "" } else { "error" });
+        clear_progress(&state);
+        if !ok {
+            set_busy(&state, "error");
+        }
     });
 }
 

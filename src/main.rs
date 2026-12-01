@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
-use tao::window::WindowBuilder;
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+use tao::window::{Icon, WindowBuilder};
 use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -27,6 +28,15 @@ use server::Shared;
 use state::AppState;
 
 const TITLE: &str = "ThodNet";
+
+/// Загружает иконку из ресурса exe: маленькую для заголовка, крупную для панели задач.
+fn app_icons() -> (Option<Icon>, Option<Icon>) {
+    let small = Icon::from_resource(1, Some(tao::dpi::PhysicalSize::new(32, 32))).ok();
+    let big = Icon::from_resource(1, Some(tao::dpi::PhysicalSize::new(256, 256)))
+        .or_else(|_| Icon::from_resource(1, None))
+        .ok();
+    (small, big)
+}
 
 fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("THODHUB_DATA_DIR") {
@@ -127,8 +137,11 @@ fn main() {
     let url = format!("http://127.0.0.1:{port}/?theme=dark");
 
     let event_loop = EventLoop::new();
+    let (icon_small, icon_big) = app_icons();
     let window = WindowBuilder::new()
         .with_title(TITLE)
+        .with_window_icon(icon_small)
+        .with_taskbar_icon(icon_big)
         .with_inner_size(tao::dpi::LogicalSize::new(1360.0, 860.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(900.0, 600.0))
         .build(&event_loop)

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hubApi": 1,
   "id": "thodnet",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "platform": "win-x64",
   "mode": "standalone",
   "primaryLanguage": "Rust",

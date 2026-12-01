@@ -64,6 +64,16 @@ pub struct CaptureStatus {
 }
 
 #[derive(Clone, Serialize)]
+pub struct SetupProgress {
+    pub label: String,
+    pub done: u64,
+    pub total: u64,
+    pub percent: u32,
+    pub speed: u64,
+    pub eta: u64,
+}
+
+#[derive(Clone, Serialize)]
 pub struct Iface {
     pub name: String,
     pub description: String,
@@ -87,6 +97,7 @@ pub struct Snapshot {
     pub capture: CaptureStatus,
     pub geo_ready: bool,
     pub setup_busy: String,
+    pub setup_progress: Option<SetupProgress>,
     pub setup_log: Vec<String>,
     pub selfgeo: Option<(f64, f64)>,
     pub ifaces: Vec<Iface>,
@@ -102,6 +113,7 @@ pub struct AppState {
     pub capture: CaptureStatus,
     pub geo_ready: bool,
     pub setup_busy: String,
+    pub setup_progress: Option<SetupProgress>,
     pub setup_log: Vec<String>,
     pub selfgeo: Option<(f64, f64)>,
     pub ifaces: Vec<Iface>,
@@ -144,6 +156,7 @@ impl AppState {
             capture: CaptureStatus::default(),
             geo_ready: false,
             setup_busy: String::new(),
+            setup_progress: None,
             setup_log: Vec::new(),
             selfgeo: None,
             ifaces: Vec::new(),
@@ -309,6 +322,7 @@ impl AppState {
             capture: self.capture.clone(),
             geo_ready: self.geo_ready,
             setup_busy: self.setup_busy.clone(),
+            setup_progress: self.setup_progress.clone(),
             setup_log: self.setup_log.clone(),
             selfgeo: self.selfgeo,
             ifaces: self.ifaces.clone(),

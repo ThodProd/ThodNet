@@ -77,6 +77,17 @@ function fmtClock(ts) {
   return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  if (sec < 60) return sec + ' с';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m < 60) return s ? `${m} мин ${s} с` : `${m} мин`;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return mm ? `${h} ч ${mm} мин` : `${h} ч`;
+}
+
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -635,11 +646,29 @@ function setupState() {
   const busy = snap.setup_busy || '';
   const prog = $('#setupProgress');
   const bar = $('#setupBar');
+  const meta = $('#setupMeta');
+  const p = snap.setup_progress;
   if (prog && bar) {
-    const on = busy && busy !== 'error' && busy !== 'installer';
+    const on = !!p || (busy && busy !== 'error' && busy !== 'installer');
     prog.hidden = !on;
-    const m = busy.match(/(\d+)%/);
-    if (on) bar.style.width = m ? m[1] + '%' : '35%';
+    if (meta) meta.hidden = !p;
+    if (p) {
+      const pct = p.total ? Math.min(100, Math.round(p.done * 100 / p.total)) : 0;
+      bar.style.width = (p.total ? Math.max(2, pct) : 100) + '%';
+      const pctEl = $('#setupPercent');
+      const detEl = $('#setupDetail');
+      if (pctEl) pctEl.textContent = p.total ? pct + '%' : fmtBytes(p.done);
+      if (detEl) {
+        const parts = [];
+        parts.push(p.total ? `${fmtBytes(p.done)} из ${fmtBytes(p.total)}` : `получено ${fmtBytes(p.done)}`);
+        parts.push(p.speed ? `${fmtBytes(p.speed)}/с` : 'подключение…');
+        if (p.eta) parts.push(`осталось ${fmtDur(p.eta)}`);
+        detEl.textContent = parts.join(' · ');
+      }
+    } else if (on) {
+      const m = busy.match(/(\d+)%/);
+      bar.style.width = m ? m[1] + '%' : '35%';
+    }
     const logEl = $('#setupLog');
     if (on && logEl && !logEl.hidden) {
       logEl.textContent = (snap.setup_log || []).join('\n') + '\n' + busy;
